@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["app"]
+
+[workspace.dependencies]
+bevy = { version = "0.18"}
+burn = { version = "0.21", default-features = false }
+burn-wgpu = { version = "0.21", default-features = false, features = ["fusion"] }
