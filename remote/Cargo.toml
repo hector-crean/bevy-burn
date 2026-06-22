@@ -1,0 +1,24 @@
+[package]
+name = "remote"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# burn-remote: backend router over websocket. Server runs the real backend;
+# client exposes `RemoteBackend` (a normal Burn Backend) + `RemoteDevice`.
+burn-remote = { version = "0.21", default-features = false }
+burn = { workspace = true }
+mobilesam = { workspace = true }
+yolov11 = { workspace = true, features = ["yolov11x"] }
+image = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = "0.3"
+
+[features]
+# Server side needs the real compute backend (NdArray here = correct for SAM,
+# sidesteps the cubecl-wgpu encoder bug). Client side just needs the router.
+default = ["server", "client", "ndarray"]
+server = ["burn-remote/server"]
+client = ["burn-remote/client"]
+ndarray = ["burn/ndarray", "mobilesam/ndarray"]
