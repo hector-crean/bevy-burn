@@ -176,19 +176,16 @@ Each win maps to a hardware reality:
 
 ## Honest nuance: "GPU-resident" vs "true zero-copy"
 
-There is still **one on-card copy** here (`copy_texture_to_buffer`). It is *not*
-literally zero-copy in the compute→render sense, where the same allocation is bound
-as both a compute-write and a render-read with only a memory barrier between. The
-reason: CubeCL tensors are **buffer-backed**, the render target is a **texture**,
-and CubeCL exposes **no public way to register an externally-created `wgpu::Buffer`
-(or texture) as a tensor** — its storage map and handle types are private. Wrapping
-Bevy's texture as a tensor with no copy would require **forking CubeCL**. See
-[`DEVICE_INTEROP.md` §C](DEVICE_INTEROP.md) for the full analysis.
+There is still **one on-card copy** here (`copy_texture_to_buffer`) — not literally
+zero-copy in the compute→render sense (the *same* allocation bound as both a compute-write
+and a render-read, only a memory barrier between). CubeCL tensors are buffer-backed, the
+render target is a texture, and CubeCL exposes no public way to register an external
+buffer/texture as a tensor, so true zero-copy would need a CubeCL fork. Full analysis:
+[`DEVICE_INTEROP.md` §C](DEVICE_INTEROP.md).
 
-The practical point: the expensive thing — the **CPU round-trip and the stall it
-forces** — is gone. A single same-device texture→buffer copy is cheap (on-card VRAM
-bandwidth, fully async) and captures essentially all the benefit. So we say
-**"GPU-resident, no CPU round-trip"** rather than "zero-copy".
+The practical point: the expensive thing — the **CPU round-trip and the stall it forces** —
+is gone. A single same-device copy is cheap (on-card bandwidth, fully async) and captures
+essentially all the benefit. So we say **"GPU-resident, no CPU round-trip"**, not "zero-copy".
 
 ## The return trip: rendering inference output without a round-trip (compute → render)
 

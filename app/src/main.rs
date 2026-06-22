@@ -1,4 +1,5 @@
 mod camera_control;
+mod compute;
 mod device_sharing;
 mod gpu_copy;
 mod hud;
@@ -13,7 +14,9 @@ mod yolo;
 mod zero_copy;
 
 use bevy::prelude::*;
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use camera_control::MainCameraControlPlugin;
+use compute::OutlineComputePlugin;
 use device_sharing::BurnSharingPlugin;
 use gpu_copy::GpuCopyPlugin;
 use hud::HudPlugin;
@@ -52,6 +55,9 @@ fn main() {
         // no CPU round-trip) and readback (secondary, GPU→CPU→GPU).
         .add_plugins(GpuCopyPlugin)
         .add_plugins(ReadbackInferencePlugin)
+        // Burn-independent lane: a hand-written WGSL compute shader does outline
+        // detection on the probe frame, output sampled by a UI panel (O to toggle).
+        .add_plugins(OutlineComputePlugin)
         .init_resource::<InferenceResults>()
         .init_resource::<InferenceMethod>()
         .add_systems(
@@ -66,7 +72,27 @@ fn main() {
                 update_inference_ui,
                 toggle_inference_method,
                 zero_copy::probe_zero_copy_experiment,
+                screenshot_on_key,
             ),
         )
         .run();
+}
+
+/// Press `P` to save a full-resolution capture of the window's framebuffer to
+/// `kyoso-screenshot-N.png` in the working directory (for the README). Captures
+/// the exact rendered pixels — crisper than an OS window grab, no window chrome,
+/// and reusable. The counter avoids overwriting earlier shots.
+fn screenshot_on_key(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut counter: Local<u32>,
+) {
+    if keys.just_pressed(KeyCode::KeyP) {
+        let path = format!("kyoso-screenshot-{}.png", *counter);
+        *counter += 1;
+        info!("📸 saving screenshot → {path}");
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(path));
+    }
 }
