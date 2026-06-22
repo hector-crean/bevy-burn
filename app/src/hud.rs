@@ -61,10 +61,12 @@ fn update_hud(
          R   remote YOLO (heavy yolo11x, cyan)\n\
          B   YOLO input: {input}\n\
          M   Sobel inference: {method}\n\
+         O   WGSL outline overlay (compute lane)\n\
          F   align main → probe\n\
          Click screen  add input point  ({points})\n\
          S   segment (MobileSAM) from points\n\
-         X   clear points + mask",
+         X   clear points + mask\n\
+         P   save screenshot",
         camera = target.label(),
         sampling = mode.get().label(),
         input = input.label(),
