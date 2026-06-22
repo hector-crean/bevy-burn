@@ -1,0 +1,23 @@
+[package]
+name = "mobilesam"
+version = "0.1.0"
+edition = "2021"
+description = "MobileSAM (Segment Anything, SAM-1 / TinyViT) on Burn, ONNX-imported. Pure Burn — no ort."
+publish = false
+
+[features]
+# CPU baseline by default; the app enables `wgpu`.
+default = ["ndarray"]
+ndarray = ["burn/ndarray"]
+wgpu = ["burn/wgpu"]
+
+[dependencies]
+burn = { workspace = true }
+burn-store = { workspace = true }
+image = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[build-dependencies]
+burn-onnx = { workspace = true }
