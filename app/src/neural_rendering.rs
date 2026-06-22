@@ -1,115 +1,87 @@
-//! Example: Neural rendering pipeline using shared Bevy/Burn WebGPU device.
+//! A real (tiny) Burn neural network that runs on the rendered frame.
 //!
-//! This demonstrates a practical use case where:
-//! 1. Bevy renders a scene to a texture
-//! 2. Burn processes the texture with a neural network
-//! 3. Result is displayed back in Bevy
+//! `EdgeDetector` is a genuine `conv2d` model — two 3×3 filters (Sobel X and Y)
+//! over a grayscale image — executed on the GPU through Burn, on the **device
+//! shared with Bevy** (see `device_sharing.rs`). It is deterministic and
+//! interpretable: the output is the mean gradient magnitude of the frame, i.e.
+//! "how much edge/detail is in view".
 //!
-//! All operations share the same GPU memory pool for efficiency.
+//! This replaces the earlier placeholder that just multiplied tensors by
+//! constants. The weights are fixed (not trained), but the forward pass is a
+//! real convolution through `burn::nn::conv::Conv2d`.
 
-#![allow(dead_code)]
+use burn::module::{Module, Param};
+use burn::nn::conv::{Conv2d, Conv2dConfig};
+use burn::nn::PaddingConfig2d;
+use burn::tensor::backend::Backend;
+use burn::tensor::{ElementConversion, Tensor, TensorData};
+use burn_wgpu::{Wgpu, WgpuDevice};
 
-use burn::tensor::Tensor;
-use burn_wgpu::Wgpu;
-
-/// Represents a simple neural image processor
-///
-/// In a real application, this would load a trained model
-/// (e.g., style transfer, super-resolution, denoising)
-pub struct NeuralImageProcessor {
-    // Model weights would go here
-    // model: StyleTransferModel<Wgpu>,
+/// A fixed-weight edge-detection CNN: 1 input channel (grayscale) → 2 output
+/// channels (horizontal/vertical gradient) via 3×3 convolutions.
+#[derive(Module, Debug)]
+pub struct EdgeDetector<B: Backend> {
+    conv: Conv2d<B>,
 }
 
-impl NeuralImageProcessor {
-    pub fn new() -> Self {
-        Self {
-            // Load model from checkpoint
-        }
+impl<B: Backend> EdgeDetector<B> {
+    /// Build the model and load Sobel kernels into the conv weights.
+    pub fn new(device: &B::Device) -> Self {
+        // [in=1, out=2], 3×3 kernels, no bias, padding keeps spatial size.
+        let mut conv = Conv2dConfig::new([1, 2], [3, 3])
+            .with_bias(false)
+            .with_padding(PaddingConfig2d::Same)
+            .init(device);
+
+        // Conv weight shape is [out=2, in=1, kH=3, kW=3]. Overwrite the random
+        // init with the two Sobel operators.
+        #[rustfmt::skip]
+        let sobel: [f32; 18] = [
+            // channel 0 — Sobel X (vertical edges)
+            -1.0, 0.0, 1.0,
+            -2.0, 0.0, 2.0,
+            -1.0, 0.0, 1.0,
+            // channel 1 — Sobel Y (horizontal edges)
+            -1.0, -2.0, -1.0,
+             0.0,  0.0,  0.0,
+             1.0,  2.0,  1.0,
+        ];
+        let weight =
+            Tensor::<B, 4>::from_data(TensorData::new(sobel.to_vec(), [2, 1, 3, 3]), device);
+        conv.weight = Param::from_tensor(weight);
+
+        Self { conv }
     }
 
-    /// Process an image tensor through a neural network
-    ///
-    /// Input: RGB image tensor [batch, channels, height, width]
-    /// Output: Processed image tensor
-    pub fn process(&self, input: Tensor<Wgpu, 4>) -> Tensor<Wgpu, 4> {
-        // Example: Simple GPU-based image processing
-        // In reality, this would be a forward pass through your model
-
-        // Normalize to [-1, 1]
-        let normalized = (input / 255.0) * 2.0 - 1.0;
-
-        // Apply some transformations (placeholder for actual neural network)
-        let processed = normalized.clone() * 0.8 + 0.1;
-
-        // Denormalize back to [0, 255]
-        ((processed + 1.0) / 2.0) * 255.0
-    }
-}
-
-/// Example workflow for neural rendering with shared device
-pub struct NeuralRenderingPipeline {
-    processor: NeuralImageProcessor,
-}
-
-impl NeuralRenderingPipeline {
-    pub fn new() -> Self {
-        Self {
-            processor: NeuralImageProcessor::new(),
-        }
-    }
-
-    /// Complete pipeline:
-    /// Bevy texture -> Burn tensor -> Process -> Bevy texture
-    ///
-    /// With device sharing, the intermediate conversions are zero-copy
-    /// because both frameworks can access the same GPU buffer.
-    pub fn run_pipeline(&self) {
-        // Step 1: Get texture from Bevy renderer
-        // let bevy_texture = get_rendered_frame();
-
-        // Step 2: Wrap as Burn tensor (zero-copy with shared device)
-        // let tensor = tensor_from_wgpu_texture(bevy_texture);
-
-        // Step 3: Process with neural network
-        // let processed = self.processor.process(tensor);
-
-        // Step 4: Convert back to Bevy texture (zero-copy)
-        // let output_texture = wgpu_texture_from_tensor(processed);
-
-        // Step 5: Display in Bevy
-        // render_texture_to_screen(output_texture);
+    /// Forward pass. Input: grayscale `[1, 1, H, W]` in `[0, 1]`.
+    /// Returns the mean gradient magnitude (a single scalar "edge intensity").
+    pub fn edge_intensity(&self, gray: Tensor<B, 4>) -> f32 {
+        let grad = self.conv.forward(gray); // [1, 2, H, W] = (gx, gy)
+        let magnitude = grad
+            .powf_scalar(2.0) // gx², gy²
+            .sum_dim(1) // [1, 1, H, W] = gx² + gy²
+            .sqrt(); // sqrt → gradient magnitude
+        magnitude.mean().into_scalar().elem::<f32>()
     }
 }
 
-/// Performance characteristics of shared device architecture
-///
-/// Without device sharing:
-/// - Bevy renders to GPU texture A (Device 1)
-/// - Copy texture A to CPU memory
-/// - Upload to GPU texture B (Device 2 - Burn)
-/// - Process with neural network
-/// - Download result to CPU
-/// - Upload to GPU texture C (Device 1 - Bevy)
-/// - Total: 2x GPU->CPU + 2x CPU->GPU transfers
-///
-/// With device sharing:
-/// - Bevy renders to GPU texture A (Shared Device)
-/// - Process texture A directly with Burn (same device)
-/// - Display result (no transfer needed)
-/// - Total: 0 CPU transfers, everything stays on GPU
-///
-/// Bandwidth savings: ~4x for typical HD resolution
-/// Latency improvement: Removes ~10-50ms of transfer overhead
-pub struct PerformanceAnalysis;
+/// Concrete alias used by the app.
+pub type WgpuEdgeDetector = EdgeDetector<Wgpu>;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_neural_processor() {
-        let processor = NeuralImageProcessor::new();
-        assert!(std::mem::size_of_val(&processor) > 0);
+/// Build a grayscale `[1, 1, H, W]` tensor (Rec. 601 luminance) from raw RGBA8
+/// bytes, uploaded to the shared GPU device.
+pub fn rgba_to_gray_tensor(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    device: &WgpuDevice,
+) -> Tensor<Wgpu, 4> {
+    let mut gray = vec![0.0f32; width * height];
+    for i in 0..(width * height) {
+        let r = data[i * 4] as f32 / 255.0;
+        let g = data[i * 4 + 1] as f32 / 255.0;
+        let b = data[i * 4 + 2] as f32 / 255.0;
+        gray[i] = 0.299 * r + 0.587 * g + 0.114 * b;
     }
+    Tensor::<Wgpu, 1>::from_floats(gray.as_slice(), device).reshape([1, 1, height, width])
 }

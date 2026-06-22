@@ -7,3 +7,17 @@ edition = "2021"
 bevy = { workspace = true }
 burn = { workspace = true }
 burn-wgpu = { workspace = true }
+# Raw wgpu (unifies to the single 29.0.3 shared by Bevy + Burn) for the
+# GPU-copy interop path (copy_texture_to_buffer into a Burn-owned buffer).
+wgpu = { version = "29", default-features = false }
+# YOLOv11 object detection (ONNX-imported). yolo11n runs locally on the shared
+# Wgpu device (GPU-resident); yolo11x is the HEAVY model routed to a remote
+# compute server via burn-remote. (yolo11x embeds ~217MB into the binary.)
+yolov11 = { workspace = true, default-features = false, features = ["yolov11n", "yolov11x", "wgpu"] }
+# MobileSAM (pure-Burn, point-prompt segmentation) on the shared Wgpu device.
+mobilesam = { workspace = true, features = ["wgpu"] }
+# burn-remote CLIENT: route the heavy yolo11x to a remote server (RemoteBackend).
+burn-remote = { version = "0.21", default-features = false, features = ["client"] }
+crossbeam-channel = "0.5"
+image = { workspace = true }
+thiserror = "1"

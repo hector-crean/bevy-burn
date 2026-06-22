@@ -1,108 +1,97 @@
-//! This module demonstrates how to share a WebGPU device between Bevy and Burn.
+//! Real device sharing between Bevy and Burn.
 //!
-//! The key insight is that both Bevy and Burn use wgpu under the hood,
-//! so we can share the same wgpu::Device and wgpu::Queue to ensure they
-//! use the same VRAM pool and can share GPU resources.
+//! Both Bevy (`bevy_render`) and Burn (`burn-wgpu` → `cubecl-wgpu`) resolve to the
+//! **same** `wgpu` crate instance (29.x) in this workspace, so a `wgpu::Device`
+//! created by Bevy is the *exact same Rust type* Burn expects. That lets us hand
+//! Bevy's already-initialized device/queue/adapter/instance straight to Burn via
+//! `burn_wgpu::init_device`, instead of letting Burn spin up its own independent
+//! device. The result: one GPU context, one VRAM pool, shared resources.
+//!
+//! ## Why a plugin + `finish`, and why the render sub-app
+//!
+//! Bevy mirrors `RenderDevice`, `RenderQueue`, `RenderAdapter` and
+//! `RenderAdapterInfo` into the **main** world, but keeps `RenderInstance` only in
+//! the **render** world (see `bevy_render`'s `RenderResources::unpack_into`).
+//! `WgpuSetup` needs the instance, so we read everything from the render sub-app.
+//! We do it in `Plugin::finish`, which runs after `RenderPlugin::finish` has
+//! actually created the device.
 
-use bevy::render::renderer::{RenderDevice, RenderQueue};
-use burn_wgpu::WgpuDevice;
+use bevy::prelude::*;
+use bevy::render::renderer::RenderInstance;
+use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice, RenderQueue};
+use bevy::render::RenderApp;
+use burn_wgpu::{init_device, WgpuDevice, WgpuSetup};
 
-/// Represents a shared WebGPU setup that both Bevy and Burn can use
-#[allow(dead_code)]
-pub struct SharedWgpuSetup {
-    // TODO: Add device and queue when wgpu types are accessible
+/// Holds the Burn `WgpuDevice` that is backed by Bevy's wgpu device.
+///
+/// Tensors created with this device allocate in the same VRAM pool Bevy renders
+/// into, so a render target can become a Burn tensor without a second GPU context.
+#[derive(Resource, Clone)]
+pub struct BurnDevice {
+    pub device: WgpuDevice,
 }
 
-/// Strategy for sharing the WebGPU device between Bevy and Burn
-///
-/// There are several approaches:
-///
-/// 1. **Bevy-first (Recommended for graphics-heavy apps)**
-///    - Let Bevy create and own the wgpu device
-///    - Pass references to Burn via WgpuDevice::Existing
-///    - Bevy controls the render loop and device lifecycle
-///
-/// 2. **Burn-first (For ML-heavy applications)**
-///    - Create the device in Burn
-///    - Pass it to Bevy's renderer during initialization
-///    - Burn controls compute pipelines, Bevy uses for rendering
-///
-/// 3. **Manual setup**
-///    - Create wgpu device manually
-///    - Pass to both Bevy and Burn
-///    - Full control over device configuration
-pub enum DeviceSharingStrategy {
-    BevyFirst,
-    BurnFirst,
-    Manual,
+impl BurnDevice {
+    pub fn new(device: WgpuDevice) -> Self {
+        Self { device }
+    }
 }
 
-/// Helper to extract Bevy's WebGPU device
-#[allow(dead_code)]
-pub fn get_bevy_wgpu_device(render_device: &RenderDevice) {
-    let _device = render_device.wgpu_device();
-    // Returns wgpu device for sharing with Burn
-}
-
-/// Create a Burn WgpuDevice that shares Bevy's device
+/// Registers Bevy's wgpu device with Burn and inserts [`BurnDevice`] into the main world.
 ///
-/// This is the theoretical implementation - the actual API may differ
-/// based on Burn's internal device registry system.
-///
-/// The pattern would be:
-/// 1. Get Bevy's wgpu Device and Queue
-/// 2. Wrap them in Burn's WgpuSetup structure
-/// 3. Register with Burn's device registry
-/// 4. Create WgpuDevice::Existing with the returned ID
-pub fn create_shared_burn_device(
-    _render_device: &RenderDevice,
-    _render_queue: &RenderQueue,
-) -> WgpuDevice {
+/// Add this **after** `DefaultPlugins` so its `finish` runs after the renderer is up.
+pub struct BurnSharingPlugin;
 
-    // TODO: Actual implementation would be:
-    // let wgpu_setup = WgpuSetup::new(device.clone(), queue.clone());
-    // let device_id = burn_wgpu::register_device(wgpu_setup);
-    // WgpuDevice::Existing(device_id)
+impl Plugin for BurnSharingPlugin {
+    fn build(&self, _app: &mut App) {
+        // All the work happens in `finish`, once the render device exists.
+    }
 
-    // For now, return default (creates separate device)
-    WgpuDevice::default()
-}
+    fn finish(&self, app: &mut App) {
+        // Pull Bevy's live wgpu handles out of the render sub-app and build a
+        // `WgpuSetup`. Scoped in a block so the render-app borrow ends before we
+        // mutate the main `app` again.
+        let setup = {
+            let Some(render_app) = app.get_sub_app(RenderApp) else {
+                error!("BurnSharingPlugin: RenderApp not found — is RenderPlugin enabled? Skipping device sharing.");
+                return;
+            };
+            let world = render_app.world();
 
-/// Memory benefits of device sharing
-///
-/// When Bevy and Burn share the same WebGPU device:
-///
-/// - **VRAM efficiency**: Single memory allocator, no duplication
-/// - **Buffer sharing**: Can pass textures/buffers between frameworks
-/// - **Reduced overhead**: Single GPU context, less driver overhead
-/// - **Better synchronization**: Unified command queue for ordering
-///
-/// Example use case: Neural rendering
-/// 1. Bevy renders scene to texture
-/// 2. Pass texture to Burn as input tensor (zero-copy)
-/// 3. Burn runs neural network on texture data
-/// 4. Output back to Bevy for display
-/// 5. All operations share same VRAM pool
-pub struct MemoryBenefits;
+            let (
+                Some(render_device),
+                Some(render_queue),
+                Some(render_adapter),
+                Some(render_instance),
+                Some(adapter_info),
+            ) = (
+                world.get_resource::<RenderDevice>(),
+                world.get_resource::<RenderQueue>(),
+                world.get_resource::<RenderAdapter>(),
+                world.get_resource::<RenderInstance>(),
+                world.get_resource::<RenderAdapterInfo>(),
+            )
+            else {
+                error!("BurnSharingPlugin: render resources not ready in finish(); skipping device sharing.");
+                return;
+            };
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_device_sharing_strategy() {
-        // Demonstrates the concept
-        let strategy = DeviceSharingStrategy::BevyFirst;
-        match strategy {
-            DeviceSharingStrategy::BevyFirst => {
-                println!("Using Bevy's device for both rendering and ML");
+            // `WgpuWrapper<T>` derefs to `T`; every inner wgpu handle is `Clone`
+            // (Arc-backed), and `Backend` is a `Copy` enum.
+            WgpuSetup {
+                instance: (**render_instance.0).clone(),
+                adapter: (**render_adapter.0).clone(),
+                device: render_device.wgpu_device().clone(),
+                queue: (**render_queue.0).clone(),
+                backend: adapter_info.0.backend,
             }
-            DeviceSharingStrategy::BurnFirst => {
-                println!("Using Burn's device for both ML and rendering");
-            }
-            DeviceSharingStrategy::Manual => {
-                println!("Manual device setup with full control");
-            }
-        }
+        };
+
+        // Register the shared device with Burn/CubeCL. From here, this `WgpuDevice`
+        // resolves to Bevy's device in CubeCL's global client registry.
+        let burn_device = init_device(setup, Default::default());
+
+        info!("🔥 Burn is now sharing Bevy's wgpu device (single VRAM pool).");
+        app.insert_resource(BurnDevice::new(burn_device));
     }
 }

@@ -1,8 +1,28 @@
 [workspace]
 resolver = "2"
-members = ["app"]
+members = ["app", "models/yolov11", "models/mobilesam", "remote"]
 
 [workspace.dependencies]
-bevy = { version = "0.18"}
-burn = { version = "0.21", default-features = false }
+bevy = { path = "/Users/hectorcrean/rust/bevy" }
+burn = { version = "0.21", default-features = false, features = ["std"] }
 burn-wgpu = { version = "0.21", default-features = false, features = ["fusion"] }
+# ONNX → Burn import (build-time codegen) + weight store, for the models/ crates.
+burn-onnx = { version = "0.21", default-features = false }
+burn-store = { version = "0.21", default-features = false, features = ["burnpack", "std"] }
+# Image IO + pre/post-processing for vision models.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+anyhow = "1.0"
+thiserror = "1.0"
+tracing = "0.1"
+serde = { version = "1.0.228", features = ["derive"] }
+# Local model crates.
+yolov11 = { path = "models/yolov11" }
+mobilesam = { path = "models/mobilesam", default-features = false }
+
+# Vendored burn-communication 0.21.0 (same version) with the websocket SERVER's
+# frame/message limits raised to match the client — upstream caps the server at
+# axum's 16 MiB frame default, which resets the connection when uploading large
+# model weights (e.g. yolo11x). Patch keeps the dep tree (and wgpu alignment)
+# identical; only the limit changes.
+[patch.crates-io]
+burn-communication = { path = "vendor/burn-communication" }
