@@ -1,0 +1,56 @@
+[package]
+name = "yolov11"
+version = "0.1.0"
+edition = "2021"
+description = "YOLOv11 / YOLOv12 object detection on Burn (ONNX-imported). Portable model crate; no flow / Arrow / domain deps."
+publish = false
+
+# This crate is part of the `models/` convention.
+# Pure Burn + image, no project-internal deps.
+
+[features]
+# Build the smallest variant + the cpu backend by default — gives a
+# `cargo test` baseline that doesn't need a GPU and runs quickly.
+default = ["yolov11n", "ndarray"]
+
+# YOLOv11 model variants. Each one only takes effect at build time if
+# the matching `assets/yolo11<x>.onnx` file is present (build.rs sets a
+# `<feature>_model_available` cfg). Without the ONNX file the crate
+# still compiles; the variant's detect_* function is just absent.
+yolov11n = []
+yolov11s = []
+yolov11m = []
+yolov11l = []
+yolov11x = []
+
+# Backend features. NdArray is the pure-CPU backend (used by tests).
+# Wgpu is the cross-platform GPU backend (Metal on macOS).
+ndarray = ["burn/ndarray"]
+wgpu = ["burn/wgpu"]
+
+[dependencies]
+burn = { workspace = true }
+burn-store = { workspace = true }
+image = { workspace = true }
+
+# Error handling + tracing.
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+# `serde` is required for `YoloVariant` / `YoloConfig` so callers can
+# round-trip them through their own config layer (e.g. the `flow::Stage`
+# wrapper that carries this as Stage config). It does NOT pull in
+# domain-specific serde glue.
+serde = { workspace = true }
+
+[build-dependencies]
+burn-onnx = { workspace = true }
+
+[dev-dependencies]
+burn = { workspace = true, features = ["ndarray"] }
+
+[[example]]
+name = "detect"
+path = "examples/detect.rs"
+required-features = ["yolov11n"]

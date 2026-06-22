@@ -1,0 +1,3 @@
+# ONNX weight files are not in git — fetch via scripts/download.sh.
+# See README.md for the convention.
+assets/*.onnx
